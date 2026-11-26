@@ -1,4 +1,0 @@
-pythonmonkey>=1.5
-lxml>=5.0
-cssselect>=1.2
-jsonpath-ng>=1.6
