@@ -206,6 +206,11 @@ class NovelToolbox:
         self.open_tabs: list[str] = []
         self.current_page = "home"
         self.card_photos: dict[str, tk.PhotoImage] = {}
+        # 悬停状态与图标缓存：避免鼠标移动时反复重绘、反复读 PNG。
+        self._nav_icons: dict[str, tk.PhotoImage] = {}
+        self._nav_paint: dict[str, tuple[str, str]] = {}
+        self._card_hover: set[str] = set()
+        self._nav_signature: tuple | None = None
         self._merge_phase = ""
         self._merge_bucket = -1
         self._check_bucket = -1
@@ -457,35 +462,43 @@ class NovelToolbox:
                  font=(self.font_family, 8, "bold"), anchor="w").pack(
             fill="x", padx=20, pady=(10, 4))
 
-    def _refresh_nav(self) -> None:
+    def _refresh_nav(self, force: bool = False) -> None:
         if not hasattr(self, "nav_container"):
             return
-        for child in self.nav_container.winfo_children():
-            child.destroy()
-        self.nav_items: dict[str, dict] = {}
-        self._make_nav_item(
-            "home", "首页", "工具总览", "nav-home.png", is_home=True
-        )
         favourites = [key for key in self.favorites if key in TOOL_SPECS]
         recent = [key for key in self.recent if key in TOOL_SPECS and key not in favourites]
         ordered = favourites + recent
         rest = [key for key in TOOL_SPECS if key not in ordered]
+        signature = (tuple(ordered), tuple(rest), self.sidebar_collapsed)
+        if (not force and getattr(self, "nav_items", None)
+                and self._nav_signature == signature):
+            # 顺序没变（只是切换了页面）就不重建侧栏，只重画选中态，避免整栏闪一下。
+            self._paint_nav_selection()
+            return
+        self._nav_signature = signature
+        for child in self.nav_container.winfo_children():
+            child.destroy()
+        self.nav_items: dict[str, dict] = {}
+        self._nav_paint.clear()
+        self._make_nav_item(
+            "home", "首页", "工具总览", "nav-home.png", is_home=True
+        )
         if self.sidebar_collapsed:
             for key in ordered + rest:
                 self._make_nav_item(key, **self._nav_spec(key))
-            return
-        if favourites:
-            self._make_nav_group("收藏")
-            for key in favourites:
-                self._make_nav_item(key, **self._nav_spec(key))
-        if recent:
-            self._make_nav_group("最近使用")
-            for key in recent[:3]:
-                self._make_nav_item(key, **self._nav_spec(key))
-        if rest:
-            self._make_nav_group("全部工具" if (favourites or recent) else "工具")
-            for key in rest:
-                self._make_nav_item(key, **self._nav_spec(key))
+        else:
+            if favourites:
+                self._make_nav_group("收藏")
+                for key in favourites:
+                    self._make_nav_item(key, **self._nav_spec(key))
+            if recent:
+                self._make_nav_group("最近使用")
+                for key in recent[:3]:
+                    self._make_nav_item(key, **self._nav_spec(key))
+            if rest:
+                self._make_nav_group("全部工具" if (favourites or recent) else "工具")
+                for key in rest:
+                    self._make_nav_item(key, **self._nav_spec(key))
         self._paint_nav_selection()
 
     def _nav_spec(self, key: str) -> dict:
@@ -494,6 +507,63 @@ class NovelToolbox:
             "title": spec["title"], "subtitle": spec["subtitle"],
             "icon_name": spec["icon"], "is_home": False,
         }
+
+    def _pointer_inside(self, widget: tk.Widget) -> bool:
+        try:
+            px, py = widget.winfo_pointerxy()
+            left = widget.winfo_rootx()
+            top = widget.winfo_rooty()
+            return (left <= px < left + widget.winfo_width()
+                    and top <= py < top + widget.winfo_height())
+        except tk.TclError:
+            return False
+
+    def _bind_hover(self, container: tk.Widget, widgets: tuple, on_enter,
+                    on_leave, delay: int = 40) -> None:
+        """统一的悬停绑定。
+
+        Tk 在指针从父容器移到子控件时，会先给父容器发 <Leave>、再给子控件发
+        <Enter>。如果给每个子控件都挂 <Enter>/<Leave>，鼠标在一条导航项里移动
+        就会反复「撤销→恢复」悬停，看起来一直在闪。这里只维护一个状态机：
+        <Leave> 后延迟检查指针是否仍在容器矩形内，仍在就不撤销。
+        """
+        state = {"inside": False, "pending": None}
+
+        def cancel_pending() -> None:
+            if state["pending"] is not None:
+                try:
+                    self.root.after_cancel(state["pending"])
+                except tk.TclError:
+                    pass
+                state["pending"] = None
+
+        def handle_enter(_event=None) -> None:
+            cancel_pending()
+            if not state["inside"]:
+                state["inside"] = True
+                on_enter()
+
+        def handle_leave(_event=None) -> None:
+            cancel_pending()
+
+            def check() -> None:
+                state["pending"] = None
+                try:
+                    if not container.winfo_exists():
+                        return  # 侧栏已重建，旧控件的延迟回调直接作废
+                except tk.TclError:
+                    return
+                if state["inside"] and not self._pointer_inside(container):
+                    state["inside"] = False
+                    on_leave()
+
+            state["pending"] = self.root.after(delay, check)
+
+        for widget in widgets:
+            if widget is None:
+                continue
+            widget.bind("<Enter>", handle_enter, add="+")
+            widget.bind("<Leave>", handle_leave, add="+")
 
     def _make_nav_item(self, key: str, title: str, subtitle: str, icon_name: str,
                        is_home: bool = False) -> None:
@@ -506,13 +576,19 @@ class NovelToolbox:
         inner.pack(side="left", fill="x", expand=True,
                    padx=(10 if collapsed else 12, 4 if collapsed else 8), pady=8)
 
-        image = None
-        try:
-            image = tk.PhotoImage(file=str(ASSETS_DIR / icon_name))
-            icon = tk.Label(inner, image=image, bg=SIDEBAR)
-        except tk.TclError:
+        image = self._nav_icons.get(icon_name)
+        if image is None:
+            try:
+                image = tk.PhotoImage(file=str(ASSETS_DIR / icon_name))
+            except tk.TclError:
+                image = None
+            else:
+                self._nav_icons[icon_name] = image
+        if image is not None:
+            icon = tk.Label(inner, image=image, bg=SIDEBAR, cursor="hand2")
+        else:
             icon = tk.Label(inner, text="•", bg=SIDEBAR, fg="#ffffff",
-                            font=(self.font_family, 12, "bold"))
+                            font=(self.font_family, 12, "bold"), cursor="hand2")
         if collapsed:
             icon.pack(anchor="center")
         else:
@@ -526,10 +602,12 @@ class NovelToolbox:
             text = tk.Frame(inner, bg=SIDEBAR, cursor="hand2")
             text.pack(side="left", padx=(10, 0), fill="x", expand=True)
             title_label = tk.Label(text, text=title, bg=SIDEBAR, fg=SIDEBAR_TEXT,
-                                   font=(self.font_family, 10, "bold"), anchor="w")
+                                   font=(self.font_family, 10, "bold"), anchor="w",
+                                   cursor="hand2")
             title_label.pack(anchor="w")
             subtitle_label = tk.Label(text, text=subtitle, bg=SIDEBAR, fg=SIDEBAR_MUTED,
-                                      font=(self.font_family, 8), anchor="w")
+                                      font=(self.font_family, 8), anchor="w",
+                                      cursor="hand2")
             subtitle_label.pack(anchor="w")
             if not is_home:
                 star = tk.Label(
@@ -557,12 +635,12 @@ class NovelToolbox:
             if self.current_page != page_key:
                 self._paint_nav(page_key, SIDEBAR, SIDEBAR_TEXT)
 
-        for widget in (outer, accent, inner, icon, text, title_label, subtitle_label):
+        hover_widgets = (outer, accent, inner, icon, text, title_label, subtitle_label)
+        for widget in hover_widgets:
             if widget is None:
                 continue
             widget.bind("<Button-1>", click)
-            widget.bind("<Enter>", enter)
-            widget.bind("<Leave>", leave)
+        self._bind_hover(outer, hover_widgets, enter, leave)
 
     def _toggle_favorite(self, key: str) -> None:
         if key in self.favorites:
@@ -578,6 +656,10 @@ class NovelToolbox:
         item = self.nav_items.get(key)
         if not item:
             return
+        state = (background, foreground)
+        if self._nav_paint.get(key) == state:
+            return  # 已经是这个颜色，不重复 configure，避免多余重绘
+        self._nav_paint[key] = state
         item["outer"].configure(bg=background)
         item["inner"].configure(bg=background)
         item["icon"].configure(bg=background)
@@ -723,22 +805,23 @@ class NovelToolbox:
             try:
                 image = tk.PhotoImage(file=str(ASSETS_DIR / spec["card_icon"]))
                 self.card_photos[key] = image
-                icon = tk.Label(card, image=image, bg=CARD)
+                icon = tk.Label(card, image=image, bg=CARD, cursor="hand2")
             except tk.TclError:
                 icon = tk.Label(card, text="▣", bg=CARD, fg=ACCENT,
-                                font=(self.font_family, 24, "bold"))
+                                font=(self.font_family, 24, "bold"), cursor="hand2")
             icon.pack(anchor="w")
             title = tk.Label(card, text=spec["title"], bg=CARD, fg=TEXT,
-                             font=(self.font_family, 14, "bold"), anchor="w")
+                             font=(self.font_family, 14, "bold"), anchor="w",
+                             cursor="hand2")
             title.pack(anchor="w", pady=(8, 2))
             desc = tk.Label(card, text=spec["desc"], bg=CARD, fg=MUTED,
                             font=(self.font_family, 9), justify="left",
-                            wraplength=275, anchor="w")
+                            wraplength=275, anchor="w", cursor="hand2")
             desc.pack(anchor="w")
             points = tk.Label(
                 card, text="  ·  " + spec["points"].replace("\n", "\n  ·  "),
                 bg=CARD, fg="#475569", font=(self.font_family, 8),
-                justify="left", anchor="w",
+                justify="left", anchor="w", cursor="hand2",
             )
             points.pack(anchor="w", pady=(9, 0))
             open_label = tk.Label(card, text="打开工具  →", bg=CARD, fg=ACCENT,
@@ -754,13 +837,21 @@ class NovelToolbox:
             star.bind("<Button-1>", lambda _e, k=key: self._toggle_favorite(k))
 
             def enter(_event=None, frame=card, k=key):
+                if k in self._card_hover:
+                    return
+                self._card_hover.add(k)
                 frame.configure(highlightbackground=ACCENT)
+
             def leave(_event=None, frame=card, k=key):
+                if k not in self._card_hover:
+                    return
+                self._card_hover.discard(k)
                 frame.configure(highlightbackground=BORDER)
-            for widget in (card, icon, title, desc, points, open_label):
+
+            card_widgets = (card, icon, title, desc, points, open_label)
+            for widget in card_widgets:
                 widget.bind("<Button-1>", lambda _e, k=key: self.show_page(k))
-                widget.bind("<Enter>", enter)
-                widget.bind("<Leave>", leave)
+            self._bind_hover(card, card_widgets, enter, leave)
 
         hint = tk.Label(
             wrap, text="提示：点击卡片右上角 ☆ 收藏工具；收藏和最近使用会固定在侧栏顶部。",
