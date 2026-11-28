@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import traceback
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
@@ -33,6 +34,7 @@ from tkinter.scrolledtext import ScrolledText
 
 import file_renamer as fr
 import novel_merger as nm
+import phone_source as phone
 import video_merger as vm
 import word_checker as wc
 
@@ -43,7 +45,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
     RESOURCE_DIR = BASE_DIR
 ASSETS_DIR = RESOURCE_DIR / "assets"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 
 BG = "#f3f6fb"
 CARD = "#ffffff"
@@ -192,7 +194,11 @@ class NovelToolbox:
         self.video_report_window: tk.Toplevel | None = None
         self.rename_window: tk.Toplevel | None = None
         self.standard_words_window: tk.Toplevel | None = None
+        self.phone_window: tk.Toplevel | None = None
+        self.last_phone_quarantine: str | None = None
         self.settings = load_settings()
+        self.phone_last_dir = phone.normalize_dir(
+            str(self.settings.get("phone_last_dir", "") or "").strip() or "/sdcard")
         self.standard_words_path = ensure_standard_words()
         self.favorites = [
             key for key in self.settings.get("favorites", [])
@@ -306,6 +312,9 @@ class NovelToolbox:
         style.configure("Secondary.TButton", padding=(12, 7), background="#ffffff",
                         foreground=TEXT, bordercolor=BORDER)
         style.map("Secondary.TButton", background=[("active", "#eef4ff")])
+        style.configure("Quick.TButton", padding=(9, 4), background="#ffffff",
+                        foreground=TEXT, bordercolor=BORDER, font=(f, 9))
+        style.map("Quick.TButton", background=[("active", "#eef4ff")])
         style.configure("Danger.TButton", font=(f, 10, "bold"), padding=(14, 7),
                         background="#fee2e2", foreground=RED, bordercolor="#fecaca")
         style.map("Danger.TButton", background=[("active", "#fecaca")])
@@ -1098,12 +1107,14 @@ class NovelToolbox:
         ttk.Label(settings, text="检测对象", style="Card.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=4)
         self.check_target_var = tk.StringVar()
-        ttk.Entry(settings, textvariable=self.check_target_var).grid(
+        ttk.Entry(settings, textvariable=self.check_target_var, width=8).grid(
             row=0, column=1, sticky="ew", padx=(0, 8), pady=4)
         ttk.Button(settings, text="文件夹…", style="Secondary.TButton",
                    command=self._browse_check_folder).grid(row=0, column=2, padx=(0, 6))
         ttk.Button(settings, text="单个文件…", style="Secondary.TButton",
                    command=self._browse_check_file).grid(row=0, column=3)
+        ttk.Button(settings, text="手机…", style="Secondary.TButton",
+                   command=self._open_phone_browser).grid(row=0, column=4, padx=(6, 0))
 
         ttk.Label(settings, text="违禁词库", style="Card.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, 10), pady=4)
@@ -1135,23 +1146,10 @@ class NovelToolbox:
                  justify="left", wraplength=330).pack(
             side="left", fill="x", expand=True, padx=(0, 9), pady=4)
 
-        self.standard_words_info_var = tk.StringVar()
-        standard_line = tk.Frame(settings, bg=SOFT, highlightbackground="#dbeafe",
-                                 highlightthickness=1)
-        standard_line.grid(row=4, column=1, columnspan=3, sticky="ew", pady=(0, 5))
-        tk.Label(standard_line, text="标准词库", bg=SOFT, fg=ACCENT,
-                 font=(self.font_family, 9, "bold"), padx=9, pady=4).pack(side="left")
-        tk.Label(standard_line, textvariable=self.standard_words_info_var, bg=SOFT,
-                 fg=TEXT, font=(self.font_family, 9), anchor="w",
-                 justify="left", wraplength=210).pack(
-            side="left", fill="x", expand=True, padx=(0, 6), pady=4)
-        ttk.Button(standard_line, text="现场编辑", style="Secondary.TButton",
-                   command=self.show_standard_words_editor).pack(side="right", padx=5)
-
         self.check_recursive_var = tk.BooleanVar(value=False)
         self.check_ignore_case_var = tk.BooleanVar(value=True)
         options = ttk.Frame(settings, style="Card.TFrame")
-        options.grid(row=5, column=1, columnspan=3, sticky="w", pady=(3, 0))
+        options.grid(row=4, column=1, columnspan=3, sticky="w", pady=(3, 0))
         ttk.Checkbutton(options, text="包含子文件夹", variable=self.check_recursive_var,
                         style="Card.TCheckbutton").pack(side="left", padx=(0, 22))
         ttk.Checkbutton(options, text="忽略英文大小写", variable=self.check_ignore_case_var,
@@ -1164,7 +1162,7 @@ class NovelToolbox:
 
         self.check_permanent_var = tk.BooleanVar(value=False)
         perm_line = ttk.Frame(settings, style="Card.TFrame")
-        perm_line.grid(row=6, column=1, columnspan=3, sticky="w", pady=(3, 0))
+        perm_line.grid(row=5, column=1, columnspan=3, sticky="w", pady=(3, 0))
         ttk.Checkbutton(perm_line, text="永久删除（不推荐，不进回收站）",
                         variable=self.check_permanent_var,
                         command=self._update_process_button,
@@ -1179,7 +1177,7 @@ class NovelToolbox:
                 ("忽略英文大小写", "勾选后 NULL、Null、null 都算命中；不勾选则严格区分大小写。"),
                 ("永久删除", "默认关闭，文件会移入隔离区；只有勾选并确认两次才会永久删除。"),
             ],
-            row=7, columnspan=3, wraplength=320,
+            row=6, columnspan=3, wraplength=320,
         )
 
         tips = self._make_card(left, "使用提示")
@@ -1483,19 +1481,6 @@ class NovelToolbox:
         self.check_report_info_var.set(shown(self.check_report_var))
         self.video_output_info_var.set(shown(self.video_output_var))
         self.video_report_info_var.set(self.video_report_var or "（检测时生成）")
-        if hasattr(self, "standard_words_info_var"):
-            self.standard_words_info_var.set(self._standard_words_summary())
-
-    def _standard_words_summary(self) -> str:
-        path = self.standard_words_path
-        try:
-            count = sum(
-                1 for line in path.read_text(encoding="utf-8").splitlines()
-                if line.strip() and not line.lstrip().startswith("#")
-            )
-            return f"{path.name} · {count} 条 · 可现场修改"
-        except OSError:
-            return "标准词库暂不可读"
 
     def _save_settings(self) -> None:
         paths = {
@@ -1514,6 +1499,7 @@ class NovelToolbox:
             "favorites": self.favorites,
             "recent": self.recent,
             "sidebar_collapsed": self.sidebar_collapsed,
+            "phone_last_dir": self.phone_last_dir,
         })
         try:
             if self.root.state() == "normal":
@@ -1532,6 +1518,8 @@ class NovelToolbox:
 
     def _dialog_start_dir(self, value: str) -> str:
         value = value.strip()
+        if value and phone.is_phone_path(value):
+            return str(BASE_DIR)
         if value:
             path = Path(value)
             return str(path if path.is_dir() else path.parent)
@@ -1608,6 +1596,275 @@ class NovelToolbox:
             if not self.check_report_var.get().strip():
                 self.check_report_var.set(str(Path(selected).parent / wc.DEFAULT_REPORT_FILE))
             self._save_settings()
+
+    # ------------------------------------------------------------------
+    # 手机（ADB）
+    # ------------------------------------------------------------------
+    def _open_phone_browser(self) -> None:
+        if self.busy:
+            messagebox.showinfo("任务运行中", "请等当前任务结束后再浏览手机。", parent=self.root)
+            return
+        if self.phone_window and self.phone_window.winfo_exists():
+            self.phone_window.lift()
+            self.phone_window.focus_force()
+            return
+        adb = phone.find_adb()
+        if adb is None:
+            if messagebox.askyesno(
+                "还没有 ADB",
+                phone.adb_hint() + "\n\n现在打开下载页吗？",
+                parent=self.root,
+            ):
+                webbrowser.open(phone.ADB_DOWNLOAD_PAGE)
+            return
+        try:
+            device = phone.require_device(adb)
+        except phone.PhoneError as exc:
+            messagebox.showwarning("手机未连接", str(exc), parent=self.root)
+            return
+        self.phone_adb = adb
+        self._show_phone_window(device)
+
+    def _show_phone_window(self, device: phone.Device) -> None:
+        win = tk.Toplevel(self.root)
+        self.phone_window = win
+        win.title("从手机选择文件夹 · 小工作箱")
+        win.configure(bg=BG)
+        win.geometry("700x640")
+        win.minsize(600, 500)
+        win.transient(self.root)
+        win.grab_set()
+
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=18, pady=(14, 4))
+        tk.Label(head, text="从手机选择文件夹", bg=BG, fg=TEXT,
+                 font=(self.font_family, 17, "bold")).pack(anchor="w")
+        self.phone_device_var = tk.StringVar(
+            value=f"已连接：{device.title}")
+        device_row = tk.Frame(win, bg=BG)
+        device_row.pack(fill="x", padx=18)
+        tk.Label(device_row, textvariable=self.phone_device_var, bg=BG, fg=ACCENT,
+                 font=(self.font_family, 9, "bold"), anchor="w").pack(side="left", fill="x",
+                                                                     expand=True)
+        ttk.Button(device_row, text="刷新设备", style="Secondary.TButton",
+                   command=self._refresh_phone_device).pack(side="right")
+
+        path_row = tk.Frame(win, bg=BG)
+        path_row.pack(fill="x", padx=18, pady=(8, 6))
+        path_row.columnconfigure(0, weight=1)
+        self.phone_path_var = tk.StringVar(value=self.phone_last_dir)
+        path_entry = ttk.Entry(path_row, textvariable=self.phone_path_var)
+        path_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        path_entry.bind("<Return>", lambda _e: self._phone_navigate())
+        ttk.Button(path_row, text="转到", style="Secondary.TButton",
+                   command=self._phone_navigate).grid(row=0, column=1, padx=(0, 6))
+        ttk.Button(path_row, text="上一级", style="Secondary.TButton",
+                   command=self._phone_up).grid(row=0, column=2)
+
+        quick_row = tk.Frame(win, bg=BG)
+        quick_row.pack(fill="x", padx=18, pady=(0, 6))
+        tk.Label(quick_row, text="常用", bg=BG, fg=MUTED,
+                 font=(self.font_family, 9)).pack(side="left", padx=(0, 8))
+        try:
+            locations = phone.quick_locations(self.phone_adb)
+        except phone.PhoneError:
+            locations = [("/sdcard", "内部存储")]
+        for path, label in locations:
+            ttk.Button(quick_row, text=label, style="Quick.TButton",
+                       command=lambda target=path: self._phone_load_dir(target)).pack(
+                side="left", padx=(0, 6))
+
+        foot = tk.Frame(win, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=18, pady=(6, 14))
+        self.phone_recursive_var = tk.BooleanVar(value=self.check_recursive_var.get())
+        ttk.Checkbutton(foot, text="包含子文件夹",
+                        variable=self.phone_recursive_var).pack(anchor="w", padx=(4, 0))
+        button_row = tk.Frame(foot, bg=BG)
+        button_row.pack(fill="x", pady=(8, 0))
+        ttk.Button(button_row, text="取消", style="Secondary.TButton",
+                   command=self._close_phone_window).pack(side="right")
+        ttk.Button(button_row, text="直接在手机上检测", style="Accent.TButton",
+                   command=self._phone_use_for_check).pack(side="right", padx=8)
+        ttk.Button(button_row, text="导入到电脑…", style="Secondary.TButton",
+                   command=self._phone_import).pack(side="right")
+
+        card = self._make_card(win, "文件夹")
+        card.pack(fill="both", expand=True, padx=18, pady=(0, 6))
+        card.rowconfigure(0, weight=1)
+        card.columnconfigure(0, weight=1)
+        list_frame = tk.Frame(card, bg=CARD)
+        list_frame.grid(row=0, column=0, sticky="nsew")
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+        self.phone_list = tk.Listbox(
+            list_frame, activestyle="none", exportselection=False,
+            bg="#0f172a", fg="#e2e8f0", selectbackground=ACCENT,
+            selectforeground="#ffffff", relief="flat", borderwidth=0,
+            highlightthickness=0, font=(self.font_family, 10), height=10,
+        )
+        self.phone_list.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        self.phone_list.bind("<Double-Button-1>", lambda _e: self._phone_enter())
+        self.phone_list.bind("<Return>", lambda _e: self._phone_enter())
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.phone_list.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.phone_list.configure(yscrollcommand=scroll.set)
+        self.phone_status_var = tk.StringVar(value="")
+        tk.Label(card, textvariable=self.phone_status_var, bg=CARD, fg=MUTED,
+                 font=(self.font_family, 9), anchor="w").grid(
+            row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
+
+        win.protocol("WM_DELETE_WINDOW", self._close_phone_window)
+        win.bind("<Escape>", lambda _e: self._close_phone_window())
+        self._phone_load_dir(self.phone_last_dir)
+
+    def _refresh_phone_device(self) -> None:
+        adb = phone.find_adb()
+        if adb is None:
+            self.phone_device_var.set("找不到 adb：" + phone.ADB_DOWNLOAD_PAGE)
+            return
+        try:
+            device = phone.require_device(adb)
+        except phone.PhoneError as exc:
+            self.phone_device_var.set("手机未连接：" + str(exc).splitlines()[0])
+            return
+        self.phone_adb = adb
+        self.phone_device_var.set(f"已连接：{device.title}")
+
+    def _phone_load_dir(self, remote: str) -> None:
+        target = phone.normalize_dir(remote)
+        try:
+            folders = phone.list_dirs(self.phone_adb, target)
+        except phone.PhoneError as exc:
+            self.phone_status_var.set("读取失败：" + str(exc).splitlines()[0])
+            return
+        self.phone_path_var.set(target)
+        self.phone_last_dir = target
+        self.phone_list.delete(0, "end")
+        for name in folders:
+            self.phone_list.insert("end", name)
+        label = phone.display_label(target)
+        head = f"{label} · " if label else ""
+        self.phone_status_var.set(
+            f"{head}{len(folders)} 个文件夹 · 双击进入，或选好后点下方按钮")
+
+    def _phone_navigate(self) -> None:
+        self._phone_load_dir(self.phone_path_var.get())
+
+    def _phone_up(self) -> None:
+        current = self.phone_path_var.get().strip()
+        parent = phone.parent_of(current)
+        if phone.normalize_dir(parent) == phone.normalize_dir(current):
+            self.phone_status_var.set(
+                "已经在内部存储顶层；/system 之类的安卓系统目录不用管")
+            return
+        self._phone_load_dir(parent)
+
+    def _phone_enter(self) -> None:
+        selection = self.phone_list.curselection()
+        if not selection:
+            return
+        name = self.phone_list.get(selection[0])
+        self._phone_load_dir(phone.join_remote(self.phone_path_var.get(), name))
+
+    def _close_phone_window(self) -> None:
+        if self.phone_window and self.phone_window.winfo_exists():
+            try:
+                self.phone_window.grab_release()
+            except tk.TclError:
+                pass
+            self.phone_window.destroy()
+        self.phone_window = None
+        self._save_settings()
+
+    def _phone_use_for_check(self) -> None:
+        remote = phone.normalize_dir(self.phone_path_var.get())
+        self.phone_path_var.set(remote)
+        self.phone_last_dir = remote
+        self.check_target_var.set(phone.phone_path(remote))
+        self.check_recursive_var.set(self.phone_recursive_var.get())
+        if self.check_permanent_var.get():
+            self.check_permanent_var.set(False)
+            messagebox.showinfo(
+                "手机模式", "手机上只做移动到隔离区，不会永久删除；已取消“永久删除”。",
+                parent=self.phone_window,
+            )
+        self._save_settings()
+        self._close_phone_window()
+        self.check_status_var.set("已选择手机文件夹")
+
+    def _phone_import(self) -> None:
+        remote = phone.normalize_dir(self.phone_path_var.get())
+        self.phone_path_var.set(remote)
+        base = BASE_DIR / "手机导入"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            base = Path.home()
+        selected = filedialog.askdirectory(
+            parent=self.phone_window, title="导入到哪个文件夹（会自动建子文件夹）",
+            initialdir=str(base),
+        )
+        if not selected:
+            return
+        destination = Path(selected) / phone.folder_label(remote)
+        if destination.exists():
+            destination = destination.with_name(
+                f"{destination.name}_{datetime.now():%H%M%S}")
+        self.phone_last_dir = remote
+        self._close_phone_window()
+        self._start_phone_import(remote, destination)
+
+    def _start_phone_import(self, remote: str, destination: Path) -> None:
+        if self.busy:
+            messagebox.showinfo("任务运行中", "请等当前任务结束后再导入手机文件。", parent=self.root)
+            return
+        self.check_result = None
+        self.check_rows.clear()
+        self._clear_log(self.check_log)
+        self.check_progress.configure(value=0)
+        self.check_status_var.set("正在从手机导入…")
+        self.check_tree.delete(*self.check_tree.get_children())
+        self.check_stat_scanned.set("—")
+        self.check_stat_matched.set("—")
+        self.check_stat_hits.set("—")
+        self.check_stat_candidates.set("—")
+        self.check_open_btn.configure(state="disabled")
+        self.check_process_btn.configure(state="disabled")
+        self._check_bucket = -1
+        self._log(self.check_log, f"从手机导入：{phone.phone_path(remote)}", "phase")
+        recursive = self.phone_recursive_var.get()
+
+        def job(emit):
+            adb = phone.find_adb()
+            if adb is None:
+                raise phone.PhoneError(phone.adb_hint())
+
+            def progress(index: int, total: int, name: str) -> None:
+                emit("progress", {
+                    "tab": "check", "phase": "import",
+                    "fraction": index / max(1, total),
+                    "message": f"{index}/{total}：{name}",
+                })
+
+            count = phone.pull_folder(
+                adb, remote, destination,
+                recursive=recursive,
+                progress=progress,
+                cancel=self.cancel_event.is_set,
+            )
+            return destination, count
+
+        self._start_task("check", job, self._import_done)
+
+    def _import_done(self, payload) -> None:
+        destination, count = payload
+        self.check_target_var.set(str(destination))
+        if not self.check_report_var.get().strip():
+            self.check_report_var.set(str(destination / wc.DEFAULT_REPORT_FILE))
+        self.check_progress.configure(value=100)
+        self.check_status_var.set("导入完成")
+        self._log(self.check_log, f"已导入 {count} 个 TXT → {destination}", "ok")
+        self._save_settings()
 
     def _browse_words(self) -> None:
         selected = filedialog.askopenfilename(
@@ -1897,6 +2154,10 @@ class NovelToolbox:
             self.check_status_var.set(shorten(message, 64))
             bucket = int(fraction * 20)
             if phase == "process":
+                if bucket != self._check_bucket:
+                    self._check_bucket = bucket
+                    self._log(self.check_log, f"  {message}", "info")
+            elif phase == "import":
                 if bucket != self._check_bucket:
                     self._check_bucket = bucket
                     self._log(self.check_log, f"  {message}", "info")
@@ -2626,9 +2887,17 @@ class NovelToolbox:
     def start_check(self) -> None:
         if self.busy:
             return
-        if not self.check_target_var.get().strip():
-            messagebox.showinfo("请选择对象", "请先选择要检测的 TXT 或文件夹。", parent=self.root)
+        target_text = self.check_target_var.get().strip()
+        if not target_text:
+            messagebox.showinfo("请选择对象", "请先选择要检测的 TXT、文件夹，或手机文件夹。", parent=self.root)
             return
+        phone_mode = phone.is_phone_path(target_text)
+        remote_root = phone.normalize_dir(phone.remote_of(target_text)) if phone_mode else ""
+        if phone_mode:
+            normalized = phone.phone_path(remote_root)
+            if normalized != target_text:
+                target_text = normalized
+                self.check_target_var.set(normalized)
         if not self.check_words_var.get().strip():
             if self.standard_words_path.exists():
                 self.check_words_var.set(str(self.standard_words_path))
@@ -2636,11 +2905,14 @@ class NovelToolbox:
                 messagebox.showinfo("请选择词库", "请先选择违禁词库。", parent=self.root)
                 return
         if not self.check_report_var.get().strip():
-            target_hint = Path(self.check_target_var.get()).expanduser()
-            base = target_hint if target_hint.is_dir() else target_hint.parent
-            self.check_report_var.set(str(base / wc.DEFAULT_REPORT_FILE))
+            if phone_mode:
+                self.check_report_var.set(str(BASE_DIR / wc.DEFAULT_REPORT_FILE))
+            else:
+                target_hint = Path(target_text).expanduser()
+                base = target_hint if target_hint.is_dir() else target_hint.parent
+                self.check_report_var.set(str(base / wc.DEFAULT_REPORT_FILE))
         try:
-            target = self._abs_path(self.check_target_var)
+            target = None if phone_mode else self._abs_path(self.check_target_var)
             words = self._abs_path(self.check_words_var)
             report = self._abs_path(self.check_report_var)
             threshold = int(self.check_threshold_var.get())
@@ -2651,15 +2923,33 @@ class NovelToolbox:
         if threshold < 1:
             messagebox.showerror("参数有误", "删除阈值必须大于等于 1。", parent=self.root)
             return
-        if not target.exists():
-            messagebox.showerror("路径不存在", f"检测对象不存在：\n{target}", parent=self.root)
-            return
         if not words.exists():
             messagebox.showerror("词库不存在", f"找不到违禁词库：\n{words}", parent=self.root)
             return
-        if target.is_file() and target.suffix.casefold() != ".txt":
-            messagebox.showerror("文件类型不对", "请选择 TXT 文件或文件夹。", parent=self.root)
-            return
+        if phone_mode:
+            if self.check_permanent_var.get():
+                self.check_permanent_var.set(False)
+                messagebox.showinfo(
+                    "手机模式", "手机上只做移动到隔离区，不会永久删除；已取消“永久删除”。",
+                    parent=self.root,
+                )
+            adb = phone.find_adb()
+            if adb is None:
+                messagebox.showerror("缺少 ADB", phone.adb_hint(), parent=self.root)
+                return
+            try:
+                phone.require_device(adb)
+            except phone.PhoneError as exc:
+                messagebox.showwarning("手机未连接", str(exc), parent=self.root)
+                return
+        else:
+            assert target is not None
+            if not target.exists():
+                messagebox.showerror("路径不存在", f"检测对象不存在：\n{target}", parent=self.root)
+                return
+            if target.is_file() and target.suffix.casefold() != ".txt":
+                messagebox.showerror("文件类型不对", "请选择 TXT 文件或文件夹。", parent=self.root)
+                return
 
         summary = report.with_name("检测摘要.txt")
         log_file = BASE_DIR / wc.DEFAULT_DELETE_LOG_FILE
@@ -2669,7 +2959,9 @@ class NovelToolbox:
         self.check_result = None
         self.check_rows.clear()
         self._clear_log(self.check_log)
-        self._log(self.check_log, f"开始检测：{target}", "phase")
+        self._log(self.check_log, f"开始检测：{target_text}", "phase")
+        if phone_mode:
+            self._log(self.check_log, "手机模式：通过 USB 读取，结果里的路径以“手机:”开头。", "info")
         self._log(self.check_log, f"词库：{words}（{'忽略大小写' if ignore_case else '区分大小写'}）", "info")
         self.check_progress.configure(value=0)
         self.check_status_var.set("准备中…")
@@ -2682,7 +2974,9 @@ class NovelToolbox:
         self.check_open_btn.configure(state="disabled")
         self.check_process_btn.configure(state="disabled")
         self.check_quarantine_btn.configure(
-            state="normal" if self.last_quarantine and self.last_quarantine.exists() else "disabled")
+            state="normal" if (self.last_phone_quarantine or
+                               (self.last_quarantine and self.last_quarantine.exists()))
+            else "disabled")
         self._check_bucket = -1
 
         def job(emit):
@@ -2692,6 +2986,25 @@ class NovelToolbox:
                     "fraction": index / max(1, total),
                     "message": f"{index}/{total}：{path.name}",
                 })
+
+            if phone_mode:
+                def phone_progress(index: int, total: int, name: str) -> None:
+                    emit("progress", {
+                        "tab": "check", "phase": "check",
+                        "fraction": index / max(1, total),
+                        "message": f"{index}/{total}：{name}",
+                    })
+
+                return phone.scan_phone(
+                    remote_root, words,
+                    report_file=report,
+                    summary_file=summary,
+                    recursive=recursive,
+                    ignore_case=ignore_case,
+                    delete_threshold=threshold,
+                    progress=phone_progress,
+                    cancel=self.cancel_event.is_set,
+                )
             return wc.scan_paths(
                 [target], words,
                 report_file=report,
@@ -2773,6 +3086,11 @@ class NovelToolbox:
             self.check_process_btn.configure(state="disabled")
             return
         permanent = self.check_permanent_var.get()
+        on_phone = phone.is_phone_path(str(self.check_result.targets[0]))
+        if on_phone:
+            self.check_process_btn.configure(
+                state="normal", text="隔离到手机", style="Accent.TButton")
+            return
         self.check_process_btn.configure(
             state="normal",
             text="永久删除达标文件" if permanent else "隔离达标文件",
@@ -2786,32 +3104,44 @@ class NovelToolbox:
         if not candidates:
             messagebox.showinfo("没有可处理的文件", "没有文件达到删除阈值。", parent=self.root)
             return
-        permanent = self.check_permanent_var.get()
+        on_phone = phone.is_phone_path(str(self.check_result.targets[0]))
+        permanent = self.check_permanent_var.get() and not on_phone
         mode = "delete" if permanent else "quarantine"
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        quarantine = BASE_DIR / f"违禁词隔离区_{timestamp}"
-        if permanent:
+        if on_phone:
+            remote_root = phone.remote_of(str(self.check_result.targets[0])).rstrip("/")
+            quarantine: Path | str = f"{remote_root}/违禁词隔离区_{timestamp}"
             if not messagebox.askyesno(
-                "永久删除确认",
-                f"将永久删除 {len(candidates)} 个 TXT 文件。\n\n"
-                "此操作不进入回收站，无法恢复。\n确定继续吗？",
-                parent=self.root, default="no", icon="warning",
-            ):
-                return
-            if not messagebox.askyesno(
-                "最后一次确认",
-                f"真的要永久删除这 {len(candidates)} 个文件吗？",
-                parent=self.root, default="no", icon="warning",
-            ):
-                return
-        else:
-            if not messagebox.askyesno(
-                "隔离确认",
-                f"将把 {len(candidates)} 个文件移动到：\n{quarantine}\n\n"
-                "文件不会被永久删除，可以稍后手动恢复。\n确定继续吗？",
+                "手机隔离确认",
+                f"将把 {len(candidates)} 个文件在手机上移动到：\n{quarantine}\n\n"
+                "文件不会被删除，可以在手机的文件管理里找回。\n确定继续吗？",
                 parent=self.root, default="yes", icon="question",
             ):
                 return
+        else:
+            quarantine = BASE_DIR / f"违禁词隔离区_{timestamp}"
+            if permanent:
+                if not messagebox.askyesno(
+                    "永久删除确认",
+                    f"将永久删除 {len(candidates)} 个 TXT 文件。\n\n"
+                    "此操作不进入回收站，无法恢复。\n确定继续吗？",
+                    parent=self.root, default="no", icon="warning",
+                ):
+                    return
+                if not messagebox.askyesno(
+                    "最后一次确认",
+                    f"真的要永久删除这 {len(candidates)} 个文件吗？",
+                    parent=self.root, default="no", icon="warning",
+                ):
+                    return
+            else:
+                if not messagebox.askyesno(
+                    "隔离确认",
+                    f"将把 {len(candidates)} 个文件移动到：\n{quarantine}\n\n"
+                    "文件不会被永久删除，可以稍后手动恢复。\n确定继续吗？",
+                    parent=self.root, default="yes", icon="question",
+                ):
+                    return
 
         log_file = BASE_DIR / wc.DEFAULT_DELETE_LOG_FILE
         self.check_process_btn.configure(state="disabled")
@@ -2825,6 +3155,26 @@ class NovelToolbox:
                     "fraction": index / max(1, total),
                     "message": f"处理 {index}/{total}：{path.name}",
                 })
+
+            if on_phone:
+                def phone_progress(index: int, total: int, name: str) -> None:
+                    emit("progress", {
+                        "tab": "check", "phase": "process",
+                        "fraction": index / max(1, total),
+                        "message": f"处理 {index}/{total}：{name}",
+                    })
+
+                adb = phone.find_adb()
+                if adb is None:
+                    raise phone.PhoneError(phone.adb_hint())
+                records = phone.quarantine_candidates(
+                    self.check_result, adb,
+                    quarantine_root=str(quarantine),
+                    log_file=log_file,
+                    progress=phone_progress,
+                    cancel=self.cancel_event.is_set,
+                )
+                return records, str(quarantine), True
             records = wc.process_candidates(
                 self.check_result,  # type: ignore[arg-type]
                 log_file=log_file,
@@ -2832,17 +3182,25 @@ class NovelToolbox:
                 quarantine_dir=quarantine if mode == "quarantine" else None,
                 progress=progress,
             )
-            return records, quarantine
+            return records, quarantine, False
 
         self._start_task("check", job, self._process_done)
 
     def _process_done(self, payload) -> None:
-        records, quarantine = payload
+        records, quarantine, on_phone = payload
         success = sum(1 for row in records if row["是否成功"] in {"已隔离", "已删除"})
         failed = len(records) - success
-        if quarantine and quarantine.exists():
-            self.last_quarantine = quarantine
+        if on_phone:
+            self.last_phone_quarantine = str(quarantine)
+            self.last_quarantine = None
             self.check_quarantine_btn.configure(state="normal")
+            self._log(self.check_log, f"手机隔离区：{quarantine}", "ok")
+        elif isinstance(quarantine, Path) and quarantine.exists():
+            self.last_quarantine = quarantine
+            self.last_phone_quarantine = None
+            self.check_quarantine_btn.configure(state="normal")
+        else:
+            self.last_phone_quarantine = None
         self._log(self.check_log,
                   f"处理完成：成功 {success} 个，失败 {failed} 个。", "ok" if not failed else "warn")
         if failed:
@@ -2851,7 +3209,9 @@ class NovelToolbox:
                     self._log(self.check_log,
                               f"失败：{row['文件名']}：{row['失败原因']}", "error")
         self.check_quarantine_btn.configure(
-            state="normal" if self.last_quarantine and self.last_quarantine.exists() else "disabled")
+            state="normal" if (self.last_phone_quarantine or
+                               (self.last_quarantine and self.last_quarantine.exists()))
+            else "disabled")
         # 处理之后旧结果已失效，避免误点第二次处理
         self.check_result = None
         self.check_process_btn.configure(state="disabled")
@@ -2860,10 +3220,15 @@ class NovelToolbox:
         self.check_detail_var.set("文件已处理；旧结果已清空。")
         self.check_stat_candidates.set("0 个")
         if success:
+            if on_phone:
+                detail = f"手机上已移到：\n{quarantine}"
+            elif isinstance(quarantine, Path) and quarantine.exists():
+                detail = f"隔离区：\n{quarantine}"
+            else:
+                detail = "文件已永久删除。"
             messagebox.showinfo(
                 "处理完成",
-                f"成功 {success} 个，失败 {failed} 个。\n\n"
-                + (f"隔离区：\n{quarantine}" if quarantine and quarantine.exists() else "文件已永久删除。"),
+                f"成功 {success} 个，失败 {failed} 个。\n\n" + detail,
                 parent=self.root,
             )
 
@@ -2878,6 +3243,14 @@ class NovelToolbox:
             messagebox.showerror("打开失败", str(exc), parent=self.root)
 
     def open_quarantine(self) -> None:
+        if self.last_phone_quarantine:
+            messagebox.showinfo(
+                "手机隔离区",
+                f"文件在手机上：\n{self.last_phone_quarantine}\n\n"
+                "可以用手机自带“文件管理”进入内部存储找到这个文件夹。",
+                parent=self.root,
+            )
+            return
         if not self.last_quarantine or not self.last_quarantine.exists():
             messagebox.showinfo("没有隔离区", "还没有隔离过文件。", parent=self.root)
             return

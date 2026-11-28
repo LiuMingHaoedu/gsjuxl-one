@@ -1,14 +1,14 @@
-﻿Unicode true
+Unicode true
 !include "MUI2.nsh"
 
 !define APP_NAME "小工作箱"
-!define APP_VERSION "1.3.1"
+!define APP_VERSION "1.4.0"
 !define APP_EXE "小工作箱.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\小工作箱"
 !define PROJECTDIR "${__FILEDIR__}\.."
 
 Name "${APP_NAME}"
-OutFile "${PROJECTDIR}\安装包\小工作箱安装包_v1.3.1.exe"
+OutFile "${PROJECTDIR}\安装包\小工作箱安装包_v1.4.0.exe"
 InstallDir "$LOCALAPPDATA\Programs\小工作箱"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
@@ -17,7 +17,7 @@ SetCompressorDictSize 64
 ShowInstDetails show
 ShowUninstDetails show
 BrandingText "${APP_NAME} ${APP_VERSION}"
-VIProductVersion "1.3.1.0"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_NAME} 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
@@ -41,7 +41,6 @@ Section "安装 ${APP_NAME}" SEC_MAIN
     SetShellVarContext current
     SetOutPath "$INSTDIR"
     File /r "${PROJECTDIR}\dist\小工作箱\*.*"
-    File "${PROJECTDIR}\违禁词.txt"
     File "${PROJECTDIR}\标准违禁词.txt"
     File "${PROJECTDIR}\README.md"
     SetOutPath "$INSTDIR\docs"

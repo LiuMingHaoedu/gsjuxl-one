@@ -112,14 +112,13 @@ def _append_line(mapping: dict[str, list[int]], word: str, line_number: int) -> 
         lines.append(line_number)
 
 
-def scan_file(
-    path: Path,
+def scan_text(
+    text: str,
     pattern: re.Pattern[str],
     canonical: dict[str, str],
     ignore_case: bool,
     cancel: Callable[[], bool] | None = None,
 ) -> list[WordHit]:
-    text = read_text(path)
     counts: Counter[str] = Counter()
     line_map: dict[str, list[int]] = defaultdict(list)
 
@@ -136,6 +135,16 @@ def scan_file(
         WordHit(word=word, count=count, lines=tuple(line_map[word]))
         for word, count in counts.most_common()
     ]
+
+
+def scan_file(
+    path: Path,
+    pattern: re.Pattern[str],
+    canonical: dict[str, str],
+    ignore_case: bool,
+    cancel: Callable[[], bool] | None = None,
+) -> list[WordHit]:
+    return scan_text(read_text(path), pattern, canonical, ignore_case, cancel=cancel)
 
 
 def _is_ignored_path(path: Path) -> bool:

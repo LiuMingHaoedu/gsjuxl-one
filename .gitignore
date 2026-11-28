@@ -25,6 +25,9 @@ settings.json
 存档/
 *.exe
 
+# 打包用的 adb（安装包内置，不入库）
+platform-tools/
+
 # 旧版独立工具
 TXT违禁词检测工具/
 
